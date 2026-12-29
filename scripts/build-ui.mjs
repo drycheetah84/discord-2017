@@ -23,6 +23,7 @@ process.chdir(rootDir);
 let src = opt("--src", process.env.DCX_SRC || null);
 const outDir = path.resolve(opt("--out", "ui-dist"));
 const variant = opt("--variant", process.env.UI_VARIANT || "2017e");
+const defaultServerUrl = opt("--default-server", process.env.DS2017_DEFAULT_SERVER || "");
 
 function exists(p) { return fs.existsSync(p) && fs.statSync(p).isDirectory(); }
 
@@ -204,7 +205,7 @@ const bootstrapJs = `// Configures server connection & loads the 2017 Discord we
   var savedServer = null;
   try { savedServer = localStorage.getItem('ds2017_server'); } catch (e) {}
   var isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent || '');
-  var defaultServer = isMobile ? '' : 'http://127.0.0.1:8080';
+  var defaultServer = '" + JSON.stringify(defaultServerUrl || "http://127.0.0.1:8080") + "';
 
   function normalize(s) {
     s = (s || '').trim();
@@ -213,11 +214,11 @@ const bootstrapJs = `// Configures server connection & loads the 2017 Discord we
     return s.replace(/\\/+$/, '');
   }
 
-  function applyServer(serverBase, token) {
+  function applyServer(serverBase, token, gwOverride) {
     serverBase = normalize(serverBase) || 'http://127.0.0.1:8080';
     window.__DS2017_API_BASE__ = serverBase + '/api';
     var wsBase = serverBase.replace(/^http/i, 'ws').replace(/:8080$/, ':8081');
-    var gw = q.get('gateway') || wsBase;
+    var gw = gwOverride || q.get('gateway') || wsBase;
     try {
       localStorage.setItem('ds2017_server', serverBase);
       localStorage.setItem('gatewayURL', JSON.stringify(gw));
@@ -226,8 +227,8 @@ const bootstrapJs = `// Configures server connection & loads the 2017 Discord we
     } catch (e) {}
   }
 
-  function loadScripts(serverBase, token) {
-    applyServer(serverBase, token);
+  function loadScripts(serverBase, token, gwOverride) {
+    applyServer(serverBase, token, gwOverride);
     var overlay = document.getElementById('ds-config');
     if (overlay) overlay.remove();
     var link = document.createElement('link');
@@ -268,9 +269,9 @@ const bootstrapJs = `// Configures server connection & loads the 2017 Discord we
       var tok = wrap.querySelector('#ds-token-input').value.trim();
       btn.textContent = 'Connecting...';
       fetch(v + '/api/v6/gateway', { headers: { 'Authorization': tok || 'fixture-token' } })
-        .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return loadScripts(v, tok || undefined); })
+        .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+        .then(function (j) { loadScripts(v, tok || undefined, j && j.url ? j.url : undefined); })
         .catch(function () {
-          // Server may not expose CORS on /gateway; still try booting it directly.
           btn.textContent = 'Trying...';
           loadScripts(v, tok || undefined);
         });
@@ -291,7 +292,8 @@ const bootstrapJs = `// Configures server connection & loads the 2017 Discord we
     var done = false;
     var timer = setTimeout(function () { if (!done) { done = true; showConfig(initialServer, 'Server did not respond — check address or Wi-Fi network.'); } }, 4000);
     fetch(initialServer + '/api/v6/gateway', { signal: typeof AbortController !== 'undefined' ? (function () { var c = new AbortController(); setTimeout(function () { try { c.abort(); } catch (e) {} }, 3500); return c.signal; })() : undefined })
-      .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); if (!done) { done = true; clearTimeout(timer); loadScripts(initialServer); } })
+      .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+      .then(function (j) { if (!done) { done = true; clearTimeout(timer); loadScripts(initialServer, undefined, j && j.url ? j.url : undefined); } })
       .catch(function () { if (!done) { done = true; clearTimeout(timer); showConfig(initialServer, 'Could not reach ' + initialServer + ' — make sure the Go server is running on your PC and both devices share Wi-Fi.'); } });
   }
 })();

@@ -2,14 +2,6 @@ name: Build iOS Unsigned IPA (Sideload)
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - 'src-tauri/**'
-      - 'scripts/**'
-      - 'package.json'
-      - 'package-lock.json'
-      - '.github/workflows/ios-unsigned-ipa.yml'
 
 jobs:
   build-ios:
