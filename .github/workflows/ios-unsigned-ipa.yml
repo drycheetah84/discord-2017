@@ -58,43 +58,16 @@ jobs:
             /usr/libexec/PlistBuddy -c "Set :NSAppTransportSecurity:NSAllowsArbitraryLoads true" "$INFO_PLIST"
           /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsLocalNetworking bool true" "$INFO_PLIST" 2>/dev/null || true
 
-      - name: Build unsigned iOS .app via xcodebuild
+      - name: Build unsigned iOS IPA via Tauri CLI (--no-sign)
         shell: bash
         run: |
           set -euo pipefail
           export PATH="$HOME/.cargo/bin:$PATH"
-          PROJECT=$(ls -d src-tauri/gen/apple/*.xcodeproj | head -n 1)
-          echo "Xcode project: $PROJECT"
-          SCHEME=$(xcodebuild -list -project "$PROJECT" -json | node -e '
-            let d = "";
-            process.stdin.on("data", c => d += c).on("end", () => {
-              const j = JSON.parse(d);
-              const s = (j.project.schemes || []).find(x => /ios/i.test(x)) || (j.project.schemes || [])[0];
-              console.log(s);
-            });
-          ')
-          echo "Scheme: $SCHEME"
-          xcodebuild \
-            -project "$PROJECT" \
-            -scheme "$SCHEME" \
-            -configuration Release \
-            -sdk iphoneos \
-            -derivedDataPath "$PWD/ios-dd" \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            PROVISIONING_PROFILE_SPECIFIER="" \
-            build
-
-      - name: Package unsigned IPA (Payload/*.app)
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p ipa-out/Payload
-          APP_DIR=$(ls -d "$PWD"/ios-dd/Build/Products/Release-iphoneos/*.app | head -n 1)
-          echo "App bundle: $APP_DIR"
-          cp -R "$APP_DIR" ipa-out/Payload/
-          (cd ipa-out && /usr/bin/zip -qr Discord2017-unsigned.ipa Payload)
+          npx tauri ios build --ci --target aarch64 --no-sign
+          mkdir -p ipa-out
+          IPA_SRC=$(ls -d src-tauri/gen/apple/build/arm64/*.ipa | head -n 1)
+          echo "Generated IPA: $IPA_SRC"
+          cp "$IPA_SRC" ipa-out/Discord2017-unsigned.ipa
           ls -lh ipa-out/Discord2017-unsigned.ipa
 
       - name: Upload unsigned IPA artifact

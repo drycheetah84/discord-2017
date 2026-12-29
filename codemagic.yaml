@@ -51,39 +51,16 @@ workflows:
             /usr/libexec/PlistBuddy -c "Set :NSAppTransportSecurity:NSAllowsArbitraryLoads true" "$INFO_PLIST"
           /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsLocalNetworking bool true" "$INFO_PLIST" 2>/dev/null || true
 
-      - name: Build unsigned iOS .app and package IPA
+      - name: Build unsigned iOS IPA via Tauri CLI (--no-sign)
         script: |
           set -eo pipefail
           export PATH="$HOME/.cargo/bin:$PATH"
-          PROJECT=$(ls -d src-tauri/gen/apple/*.xcodeproj | head -n 1)
-          echo "Xcode project: $PROJECT"
-          SCHEME=$(xcodebuild -list -project "$PROJECT" -json | node -e '
-            let d = "";
-            process.stdin.on("data", c => d += c).on("end", () => {
-              const j = JSON.parse(d);
-              const s = (j.project.schemes || []).find(x => /ios/i.test(x)) || (j.project.schemes || [])[0];
-              console.log(s);
-            });
-          ')
-          echo "Scheme: $SCHEME"
-          xcodebuild \
-            -project "$PROJECT" \
-            -scheme "$SCHEME" \
-            -configuration Release \
-            -sdk iphoneos \
-            -derivedDataPath "$PWD/ios-dd" \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            PROVISIONING_PROFILE_SPECIFIER="" \
-            build
-          mkdir -p build/ios/Payload
-          APP_DIR=$(ls -d "$PWD"/ios-dd/Build/Products/Release-iphoneos/*.app | head -n 1)
-          echo "App bundle: $APP_DIR"
-          cp -R "$APP_DIR" build/ios/Payload/
-          (cd build/ios && /usr/bin/zip -qr Discord2017-unsigned.ipa Payload)
+          npx tauri ios build --ci --target aarch64 --no-sign
+          mkdir -p build/ios
+          IPA_SRC=$(ls -d src-tauri/gen/apple/build/arm64/*.ipa | head -n 1)
+          echo "Generated IPA: $IPA_SRC"
+          cp "$IPA_SRC" build/ios/Discord2017-unsigned.ipa
           ls -lh build/ios/Discord2017-unsigned.ipa
-          rm -rf build/ios/Payload
 
     artifacts:
       - build/ios/Discord2017-unsigned.ipa
