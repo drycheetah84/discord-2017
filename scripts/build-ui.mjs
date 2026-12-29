@@ -113,6 +113,8 @@ let copied = 0, bytes = 0, missing = 0;
 const apiBaseExpr = "(window.__DS2017_API_BASE__ || 'http://127.0.0.1:8080/api')";
 function patchJs(s) {
   // Status API -> our Go API base (avoids HTTPS/CORS errors against real Discord status)
+  s = s.replace(/["']https?:\/\/status\.discordapp\.com\/api\/v2\/scheduled-maintenances["']/g, apiBaseExpr + " + '/v2/scheduled-maintenances'");
+  s = s.replace(/["']https?:\/\/status\.discordapp\.com\/api\/v2\/incidents\/unresolved\.json["']/g, apiBaseExpr + " + '/v2/incidents/unresolved.json'");
   s = s.replace(/["']https?:\/\/status\.discordapp\.com\/api["']/g, apiBaseExpr);
   s = s.replace(/["']\/\/status\.discordapp\.com\/api["']/g, apiBaseExpr);
   // Exact API base expressions -> configured absolute API base (scheme-safe on tauri://)
@@ -121,6 +123,9 @@ function patchJs(s) {
   s = s.replace(/["']\/\/discordapp\.com\/api["']/g, apiBaseExpr);
   // CDN always over https
   s = s.replace(/location\.protocol\s*\+\s*["']\/\/cdn\.discordapp\.com["']/g, '"https://cdn.discordapp.com"');
+  // Remove Troplo 2017e rebrand strings and point its local RPC detector at loopback only
+  s = s.replace(/ChatXapp\.io/g, "127.0.0.1");
+  s = s.replace(/\bChatX\b/g, "Discord");
   return s;
 }
 
@@ -205,7 +210,7 @@ const bootstrapJs = `// Configures server connection & loads the 2017 Discord we
   var savedServer = null;
   try { savedServer = localStorage.getItem('ds2017_server'); } catch (e) {}
   var isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent || '');
-  var defaultServer = '" + JSON.stringify(defaultServerUrl || "http://127.0.0.1:8080") + "';
+  var defaultServer = ${JSON.stringify(defaultServerUrl || "http://127.0.0.1:8080")};
 
   function normalize(s) {
     s = (s || '').trim();
@@ -214,7 +219,7 @@ const bootstrapJs = `// Configures server connection & loads the 2017 Discord we
     return s.replace(/\\/+$/, '');
   }
 
-  function applyServer(serverBase, token, gwOverride) {
+  function applyServer(serverBase, gwOverride) {
     serverBase = normalize(serverBase) || 'http://127.0.0.1:8080';
     window.__DS2017_API_BASE__ = serverBase + '/api';
     var wsBase = serverBase.replace(/^http/i, 'ws').replace(/:8080$/, ':8081');
@@ -222,13 +227,11 @@ const bootstrapJs = `// Configures server connection & loads the 2017 Discord we
     try {
       localStorage.setItem('ds2017_server', serverBase);
       localStorage.setItem('gatewayURL', JSON.stringify(gw));
-      if (token) localStorage.setItem('token', JSON.stringify(token));
-      else if (!localStorage.getItem('token')) localStorage.setItem('token', JSON.stringify('fixture-token'));
     } catch (e) {}
   }
 
-  function loadScripts(serverBase, token, gwOverride) {
-    applyServer(serverBase, token, gwOverride);
+  function loadScripts(serverBase, gwOverride) {
+    applyServer(serverBase, gwOverride);
     var overlay = document.getElementById('ds-config');
     if (overlay) overlay.remove();
     var link = document.createElement('link');
@@ -252,11 +255,9 @@ const bootstrapJs = `// Configures server connection & loads the 2017 Discord we
     wrap.innerHTML =
       '<div style="background:#36393f;width:400px;max-width:90vw;border-radius:5px;padding:28px 30px;box-shadow:0 8px 24px rgba(0,0,0,.35);">' +
         '<div style="font-size:24px;font-weight:600;color:#fff;text-align:center;margin-bottom:6px;">Connect to Server</div>' +
-        '<div style="font-size:15px;color:#b9bbbe;text-align:center;margin-bottom:22px;">Point Discord 2017 at your Go backend address.</div>' +
+        '<div style="font-size:15px;color:#b9bbbe;text-align:center;margin-bottom:22px;">Point Discord 2017 at your server. You will log in or create an account next.</div>' +
         '<label style="display:block;font-size:12px;font-weight:600;color:#b9bbbe;text-transform:uppercase;margin-bottom:8px;">Server URL</label>' +
-        '<input id="ds-server-input" type="url" placeholder="http://192.168.1.50:8080" value="' + (initial || '') + '" style="width:100%;box-sizing:border-box;height:40px;padding:0 10px;border-radius:3px;border:none;background:#202225;color:#dcddde;font-size:15px;outline:none;margin-bottom:14px;" />' +
-        '<label style="display:block;font-size:12px;font-weight:600;color:#b9bbbe;text-transform:uppercase;margin-bottom:8px;">Token (optional — defaults to emulator token)</label>' +
-        '<input id="ds-token-input" type="text" placeholder="fixture-token" style="width:100%;box-sizing:border-box;height:40px;padding:0 10px;border-radius:3px;border:none;background:#202225;color:#dcddde;font-size:14px;outline:none;margin-bottom:16px;" />' +
+        '<input id="ds-server-input" type="url" placeholder="http://192.168.1.50:8080" value="' + (initial || '') + '" style="width:100%;box-sizing:border-box;height:40px;padding:0 10px;border-radius:3px;border:none;background:#202225;color:#dcddde;font-size:15px;outline:none;margin-bottom:18px;" />' +
         '<div id="ds-err" style="color:#f04747;font-size:13px;min-height:18px;margin-bottom:8px;">' + (message || '') + '</div>' +
         '<button id="ds-connect-btn" style="width:100%;height:42px;border:none;border-radius:3px;background:#7289da;color:#fff;font-size:16px;font-weight:600;cursor:pointer;">Connect</button>' +
       '</div>';
@@ -266,14 +267,13 @@ const bootstrapJs = `// Configures server connection & loads the 2017 Discord we
     function go() {
       var v = normalize(inp.value);
       if (!v) { wrap.querySelector('#ds-err').textContent = 'Enter a server URL (e.g. http://192.168.1.20:8080)'; return; }
-      var tok = wrap.querySelector('#ds-token-input').value.trim();
       btn.textContent = 'Connecting...';
-      fetch(v + '/api/v6/gateway', { headers: { 'Authorization': tok || 'fixture-token' } })
+      fetch(v + '/api/v6/gateway')
         .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
-        .then(function (j) { loadScripts(v, tok || undefined, j && j.url ? j.url : undefined); })
+        .then(function (j) { loadScripts(v, j && j.url ? j.url : undefined); })
         .catch(function () {
           btn.textContent = 'Trying...';
-          loadScripts(v, tok || undefined);
+          loadScripts(v);
         });
     }
     btn.onclick = go;
@@ -293,8 +293,8 @@ const bootstrapJs = `// Configures server connection & loads the 2017 Discord we
     var timer = setTimeout(function () { if (!done) { done = true; showConfig(initialServer, 'Server did not respond — check address or Wi-Fi network.'); } }, 4000);
     fetch(initialServer + '/api/v6/gateway', { signal: typeof AbortController !== 'undefined' ? (function () { var c = new AbortController(); setTimeout(function () { try { c.abort(); } catch (e) {} }, 3500); return c.signal; })() : undefined })
       .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
-      .then(function (j) { if (!done) { done = true; clearTimeout(timer); loadScripts(initialServer, undefined, j && j.url ? j.url : undefined); } })
-      .catch(function () { if (!done) { done = true; clearTimeout(timer); showConfig(initialServer, 'Could not reach ' + initialServer + ' — make sure the Go server is running on your PC and both devices share Wi-Fi.'); } });
+      .then(function (j) { if (!done) { done = true; clearTimeout(timer); loadScripts(initialServer, j && j.url ? j.url : undefined); } })
+      .catch(function () { if (!done) { done = true; clearTimeout(timer); showConfig(initialServer, 'Could not reach ' + initialServer + ' - check the server address and your connection.'); } });
   }
 })();
 `;

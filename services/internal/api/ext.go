@@ -27,7 +27,12 @@ func (s *Server) createGuild(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) createGuildChannel(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.auth(w, r); !ok {
+	u, ok := s.auth(w, r)
+	if !ok {
+		return
+	}
+	if err := s.Store.EnsureGuildAccess(u.ID, r.PathValue("guildID")); err != nil {
+		storeErr(w, err)
 		return
 	}
 	var body struct {
@@ -49,6 +54,10 @@ func (s *Server) createGuildChannel(w http.ResponseWriter, r *http.Request) {
 func (s *Server) patchGuild(w http.ResponseWriter, r *http.Request) {
 	u, ok := s.auth(w, r)
 	if !ok {
+		return
+	}
+	if err := s.Store.EnsureGuildAccess(u.ID, r.PathValue("guildID")); err != nil {
+		storeErr(w, err)
 		return
 	}
 	var body struct {
@@ -112,10 +121,11 @@ func (s *Server) searchChannelMessages(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) putPin(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.auth(w, r); !ok {
+	u, ok := s.auth(w, r)
+	if !ok {
 		return
 	}
-	if err := s.Store.PinMessage(r.PathValue("channelID"), r.PathValue("messageID"), true); err != nil {
+	if err := s.Store.PinMessage(u.ID, r.PathValue("channelID"), r.PathValue("messageID"), true); err != nil {
 		storeErr(w, err)
 		return
 	}
@@ -123,10 +133,11 @@ func (s *Server) putPin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deletePin(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.auth(w, r); !ok {
+	u, ok := s.auth(w, r)
+	if !ok {
 		return
 	}
-	if err := s.Store.PinMessage(r.PathValue("channelID"), r.PathValue("messageID"), false); err != nil {
+	if err := s.Store.PinMessage(u.ID, r.PathValue("channelID"), r.PathValue("messageID"), false); err != nil {
 		storeErr(w, err)
 		return
 	}

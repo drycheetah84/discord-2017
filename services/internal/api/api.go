@@ -23,8 +23,12 @@ func New(st *store.Store, gatewayURL string) *Server {
 	s := &Server{Store: st, GatewayURL: gatewayURL}
 	m := http.NewServeMux()
 	m.HandleFunc("GET /api/v6/gateway", s.getGateway)
-	m.HandleFunc("POST /api/v6/auth/login", s.login)
+	m.HandleFunc("POST /api/v6/auth/login", s.rateLimitAuth("login", s.login))
+	m.HandleFunc("POST /api/v6/auth/register", s.rateLimitAuth("register", s.register))
 	m.HandleFunc("POST /api/v6/auth/logout", s.logout)
+	m.HandleFunc("POST /api/v6/auth/forgot", func(w http.ResponseWriter, r *http.Request) {
+		writeFieldErrors(w, http.StatusBadRequest, store.FieldErrors{"email": "Password reset email is not configured on this server."})
+	})
 	m.HandleFunc("GET /api/v6/users/@me", s.getMe)
 	m.HandleFunc("GET /api/v6/users/@me/guilds", s.getMyGuilds)
 	m.HandleFunc("GET /api/v6/users/@me/settings", s.getSettings)
@@ -54,6 +58,7 @@ func New(st *store.Store, gatewayURL string) *Server {
 	m.HandleFunc("POST /api/v6/guilds/{guildID}/channels", s.createGuildChannel)
 	m.HandleFunc("PATCH /api/v6/guilds/{guildID}", s.patchGuild)
 	m.HandleFunc("POST /api/v6/users/@me/channels", s.openDM)
+	m.HandleFunc("GET /api/v6/users/{userID}", s.getUserByID)
 	m.HandleFunc("GET /api/v6/channels/{channelID}/messages/search", s.searchChannelMessages)
 	m.HandleFunc("PUT /api/v6/channels/{channelID}/pins/{messageID}", s.putPin)
 	m.HandleFunc("DELETE /api/v6/channels/{channelID}/pins/{messageID}", s.deletePin)
@@ -77,6 +82,12 @@ func New(st *store.Store, gatewayURL string) *Server {
 	m.HandleFunc("GET /api/v2/scheduled-maintenances/upcoming.json", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"scheduled_maintenances": []any{}})
 	})
+	m.HandleFunc("GET /api/v6/v2/scheduled-maintenances/active.json", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"scheduled_maintenances": []any{}})
+	})
+	m.HandleFunc("GET /api/v6/v2/incidents/unresolved.json", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"incidents": []any{}})
+	})
 	s.mux = m
 	return s
 }
@@ -85,7 +96,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	hdr := w.Header()
 	hdr.Set("Access-Control-Allow-Origin", "*")
 	hdr.Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-	hdr.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Super-Properties, X-Audit-Log-Reason, X-Fingerprint, X-RateLimit-Precision")
+	allowHeaders := "Authorization, Content-Type, X-Super-Properties, X-Audit-Log-Reason, X-Fingerprint, X-RateLimit-Precision, X-Context-Properties, X-Requested-With"
+	if reqHdrs := r.Header.Get("Access-Control-Request-Headers"); reqHdrs != "" {
+		allowHeaders = allowHeaders + ", " + reqHdrs
+	}
+	hdr.Set("Access-Control-Allow-Headers", allowHeaders)
+	hdr.Set("Access-Control-Max-Age", "86400")
+	hdr.Set("Access-Control-Expose-Headers", "Content-Type, X-RateLimit-Remaining, X-RateLimit-Reset")
+	hdr.Add("Vary", "Origin")
 	if r.Method == http.MethodOptions {
 		w.WriteHeader(http.StatusNoContent)
 		return
@@ -121,8 +139,7 @@ func storeErr(w http.ResponseWriter, err error) {
 }
 
 func (s *Server) auth(w http.ResponseWriter, r *http.Request) (*store.User, bool) {
-	tok := r.Header.Get("Authorization")
-	tok = strings.TrimSpace(strings.TrimPrefix(tok, "Bearer "))
+	tok := authToken(r)
 	u, ok := s.Store.UserByToken(tok)
 	if !ok {
 		writeErr(w, http.StatusUnauthorized, 0, "401: Unauthorized")
@@ -137,21 +154,122 @@ func readBody(r *http.Request, dst any) error {
 }
 
 func (s *Server) getGateway(w http.ResponseWriter, r *http.Request) {
+	if s.GatewayURL == "auto" || s.GatewayURL == "" {
+		writeJSON(w, http.StatusOK, map[string]any{"url": discoverGatewayURL(r)})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"url": s.GatewayURL})
+}
+
+// discoverGatewayURL returns a gateway WS URL appropriate for how the client
+// reached this server: wss://<host>/gw over HTTPS (reverse proxy / tunnel), or
+// ws://<host>:gwPort for direct HTTP access.
+func discoverGatewayURL(r *http.Request) string {
+	proto := r.Header.Get("X-Forwarded-Proto")
+	if proto == "" {
+		if r.TLS != nil {
+			proto = "https"
+		} else {
+			proto = "http"
+		}
+	}
+	proto = strings.TrimSpace(strings.Split(proto, ",")[0])
+	host := r.Host
+	if fwdHost := r.Header.Get("X-Forwarded-Host"); fwdHost != "" && proto == "https" {
+		host = strings.TrimSpace(strings.Split(fwdHost, ",")[0])
+	}
+	if proto == "https" {
+		return "wss://" + host + "/gw"
+	}
+	switch {
+	case strings.HasSuffix(host, ":18090"):
+		host = strings.TrimSuffix(host, ":18090") + ":18091"
+	case strings.HasSuffix(host, ":8080"):
+		host = strings.TrimSuffix(host, ":8080") + ":8081"
+	}
+	return "ws://" + host
+}
+
+func writeFieldErrors(w http.ResponseWriter, status int, fe store.FieldErrors) {
+	// March 2017 client renders errors[field] directly as a string in `( ... )`.
+	body := map[string]any{
+		"code":    50035,
+		"message": fe.Summary(),
+	}
+	for k, msg := range fe {
+		body[k] = msg
+	}
+	writeJSON(w, status, body)
 }
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Email    string `json:"email"`
+		Login    string `json:"login"`
 		Password string `json:"password"`
 	}
-	_ = readBody(r, &body)
-	tok, user := s.Store.Login(body.Email, body.Password)
-	writeJSON(w, http.StatusOK, map[string]any{"token": tok, "user": user})
+	if err := readBody(r, &body); err != nil {
+		writeFieldErrors(w, http.StatusBadRequest, store.FieldErrors{"email": "Invalid form body.", "password": "Invalid form body."})
+		return
+	}
+	ident := body.Email
+	if ident == "" {
+		ident = body.Login
+	}
+	tok, user, err := s.Store.Login(ident, body.Password)
+	if err != nil {
+		var fe store.FieldErrors
+		if errors.As(err, &fe) {
+			writeFieldErrors(w, http.StatusBadRequest, fe)
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, 0, "500: Internal Server Error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"token": tok, "mfa_enabled": false, "mfa": false, "user": user,
+	})
+}
+
+func (s *Server) register(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Email    string `json:"email"`
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}
+	if err := readBody(r, &body); err != nil {
+		writeFieldErrors(w, http.StatusBadRequest, store.FieldErrors{"email": "Invalid form body."})
+		return
+	}
+	tok, user, err := s.Store.Register(body.Email, body.Username, body.Password)
+	if err != nil {
+		var fe store.FieldErrors
+		if errors.As(err, &fe) {
+			writeFieldErrors(w, http.StatusBadRequest, fe)
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, 0, "500: Internal Server Error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"token": tok, "mfa_enabled": false, "mfa": false, "user": user,
+	})
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
+	tok := authToken(r)
+	if tok != "" {
+		s.Store.Logout(tok)
+	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func authToken(r *http.Request) string {
+	tok := strings.TrimSpace(r.Header.Get("Authorization"))
+	if strings.HasPrefix(tok, "Bearer ") {
+		tok = strings.TrimSpace(strings.TrimPrefix(tok, "Bearer "))
+	}
+	return tok
 }
 
 func (s *Server) getMe(w http.ResponseWriter, r *http.Request) {
@@ -168,6 +286,18 @@ func (s *Server) getMyGuilds(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, s.Store.GuildsForUser(u.ID))
+}
+
+func (s *Server) getUserByID(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.auth(w, r); !ok {
+		return
+	}
+	u, ok := s.Store.PublicUserByID(r.PathValue("userID"))
+	if !ok {
+		writeErr(w, http.StatusNotFound, 10013, "Unknown User")
+		return
+	}
+	writeJSON(w, http.StatusOK, u)
 }
 
 func (s *Server) getMyDMs(w http.ResponseWriter, r *http.Request) {
@@ -229,10 +359,11 @@ func (s *Server) getGuild(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) getGuildChannels(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.auth(w, r); !ok {
+	u, ok := s.auth(w, r)
+	if !ok {
 		return
 	}
-	chs, err := s.Store.ChannelChannels(r.PathValue("guildID"))
+	chs, err := s.Store.ChannelChannels(u.ID, r.PathValue("guildID"))
 	if err != nil {
 		storeErr(w, err)
 		return
@@ -241,7 +372,12 @@ func (s *Server) getGuildChannels(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) getGuildMembers(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.auth(w, r); !ok {
+	u, ok := s.auth(w, r)
+	if !ok {
+		return
+	}
+	if err := s.Store.EnsureGuildAccess(u.ID, r.PathValue("guildID")); err != nil {
+		storeErr(w, err)
 		return
 	}
 	members, err := s.Store.Members(r.PathValue("guildID"))
@@ -256,7 +392,12 @@ func (s *Server) getGuildMembers(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) getGuildMember(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.auth(w, r); !ok {
+	u, ok := s.auth(w, r)
+	if !ok {
+		return
+	}
+	if err := s.Store.EnsureGuildAccess(u.ID, r.PathValue("guildID")); err != nil {
+		storeErr(w, err)
 		return
 	}
 	members, err := s.Store.Members(r.PathValue("guildID"))

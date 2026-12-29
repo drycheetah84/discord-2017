@@ -124,6 +124,7 @@ type Channel struct {
 	PermissionOverwrites []Overwrite `json:"permission_overwrites,omitempty"`
 	Recipients           []*User     `json:"recipients,omitempty"`
 	OwnerID              string      `json:"owner_id,omitempty"`
+	ParticipantIDs       []string    `json:"-"`
 }
 
 type Role struct {
@@ -147,30 +148,30 @@ type Member struct {
 }
 
 type Guild struct {
-	ID                          string      `json:"id"`
-	Name                        string      `json:"name"`
-	Icon                        *string     `json:"icon"`
-	Splash                      *string     `json:"splash"`
-	OwnerID                     string      `json:"owner_id"`
-	Region                      string      `json:"region"`
-	AFKChannelID                *string     `json:"afk_channel_id"`
-	AFKTimeout                  int         `json:"afk_timeout"`
-	EmbedChannelID              *string     `json:"embed_channel_id"`
-	VerificationLevel           int         `json:"verification_level"`
-	DefaultMessageNotifications int         `json:"default_message_notifications"`
-	ExplicitContentFilter       int         `json:"explicit_content_filter"`
-	Roles                       []Role      `json:"roles"`
-	Emojis                      []any       `json:"emojis"`
-	Features                    []string    `json:"features"`
-	MFALevel                    int         `json:"mfa_level"`
-	JoinedAt                    string      `json:"joined_at,omitempty"`
-	Large                       bool        `json:"large,omitempty"`
-	Unavailable                 bool        `json:"unavailable,omitempty"`
-	MemberCount                 int         `json:"member_count,omitempty"`
-	VoiceStates                 []any       `json:"voice_states"`
-	Members                     []*Member   `json:"members"`
-	Channels                    []*Channel  `json:"channels"`
-	Presences                   []any       `json:"presences"`
+	ID                          string     `json:"id"`
+	Name                        string     `json:"name"`
+	Icon                        *string    `json:"icon"`
+	Splash                      *string    `json:"splash"`
+	OwnerID                     string     `json:"owner_id"`
+	Region                      string     `json:"region"`
+	AFKChannelID                *string    `json:"afk_channel_id"`
+	AFKTimeout                  int        `json:"afk_timeout"`
+	EmbedChannelID              *string    `json:"embed_channel_id"`
+	VerificationLevel           int        `json:"verification_level"`
+	DefaultMessageNotifications int        `json:"default_message_notifications"`
+	ExplicitContentFilter       int        `json:"explicit_content_filter"`
+	Roles                       []Role     `json:"roles"`
+	Emojis                      []any      `json:"emojis"`
+	Features                    []string   `json:"features"`
+	MFALevel                    int        `json:"mfa_level"`
+	JoinedAt                    string     `json:"joined_at,omitempty"`
+	Large                       bool       `json:"large,omitempty"`
+	Unavailable                 bool       `json:"unavailable,omitempty"`
+	MemberCount                 int        `json:"member_count,omitempty"`
+	VoiceStates                 []any      `json:"voice_states"`
+	Members                     []*Member  `json:"members"`
+	Channels                    []*Channel `json:"channels"`
+	Presences                   []any      `json:"presences"`
 }
 
 // GuildSummary is the shape returned by GET /users/@me/guilds.
@@ -212,37 +213,48 @@ type Message struct {
 	Type            int        `json:"type"`
 }
 
-// Event published to gateway subscribers.
+// Event published to gateway subscribers. GuildID, ChannelID, and UserID scope
+// delivery so private DMs and non-member guild traffic are never leaked.
 type Event struct {
-	Type string
-	Data any
+	Type      string
+	Data      any
+	GuildID   string
+	ChannelID string
+	UserID    string
 }
 
 type Store struct {
-	mu         sync.RWMutex
-	snow       Snowflake
-	meID       string
-	users      map[string]*User
-	tokens     map[string]string
-	guilds     map[string]*Guild
-	guildOrder []string
-	channels   map[string]*Channel
-	messages   map[string][]*Message
-	dmChannels []*Channel
-	subs       map[chan Event]struct{}
-	dataPath   string
-	presences   map[string]string
-	voiceStates map[string]*VoiceState
-	voiceTokens map[string]VoiceGrant
+	mu             sync.RWMutex
+	snow           Snowflake
+	meID           string
+	users          map[string]*User
+	tokens         map[string]string
+	passwordHashes map[string]string
+	guilds         map[string]*Guild
+	guildOrder     []string
+	channels       map[string]*Channel
+	messages       map[string][]*Message
+	dmChannels     []*Channel
+	subs           map[chan Event]struct{}
+	dataPath       string
+	presences      map[string]string
+	voiceStates    map[string]*VoiceState
+	voiceTokens    map[string]VoiceGrant
+	autoJoinGuild  string
+	devAuth        bool
 }
 
 type persistedState struct {
-	Messages    map[string][]*Message `json:"messages"`
-	Guilds      map[string]*Guild     `json:"guilds,omitempty"`
-	GuildOrder  []string              `json:"guild_order,omitempty"`
-	Channels    map[string]*Channel   `json:"channels,omitempty"`
-	DMChannels  []*Channel            `json:"dm_channels,omitempty"`
-	Presences   map[string]string     `json:"presences,omitempty"`
+	Messages       map[string][]*Message `json:"messages"`
+	Guilds         map[string]*Guild     `json:"guilds,omitempty"`
+	GuildOrder     []string              `json:"guild_order,omitempty"`
+	Channels       map[string]*Channel   `json:"channels,omitempty"`
+	DMChannels     []*Channel            `json:"dm_channels,omitempty"`
+	Presences      map[string]string     `json:"presences,omitempty"`
+	Users          map[string]*User      `json:"users,omitempty"`
+	PasswordHashs  map[string]string     `json:"password_hashes,omitempty"`
+	Tokens         map[string]string     `json:"tokens,omitempty"`
+	DMParticipants map[string][]string   `json:"dm_participants,omitempty"`
 }
 
 // NewWithData creates a store that persists channel messages to dataPath (JSON) and
@@ -258,10 +270,14 @@ func NewWithData(dataPath string) *Store {
 			}
 		}
 	}
+	s.mu.Lock()
+	s.persistLocked()
+	s.mu.Unlock()
 	return s
 }
 
 func (s *Store) loadPersisted(st *persistedState) {
+	s.ensureAuxLocked()
 	if st.Guilds != nil {
 		s.guilds = st.Guilds
 	}
@@ -271,14 +287,55 @@ func (s *Store) loadPersisted(st *persistedState) {
 	if st.Channels != nil {
 		s.channels = st.Channels
 	}
+	if st.Users != nil {
+		for id, u := range st.Users {
+			if u != nil {
+				s.users[id] = u
+			}
+		}
+	}
+	if st.PasswordHashs != nil {
+		for id, h := range st.PasswordHashs {
+			if _, ok := s.users[id]; ok {
+				s.passwordHashes[id] = h
+			}
+		}
+	}
+	if st.Tokens != nil {
+		for tok, uid := range st.Tokens {
+			if _, ok := s.users[uid]; ok {
+				s.tokens[tok] = uid
+			}
+		}
+	}
 	if st.DMChannels != nil {
 		s.dmChannels = st.DMChannels
 		for _, c := range s.dmChannels {
+			if ids, ok := st.DMParticipants[c.ID]; ok && len(ids) > 0 {
+				c.ParticipantIDs = append([]string(nil), ids...)
+			} else if len(c.ParticipantIDs) == 0 && len(c.Recipients) > 0 {
+				// Legacy fixture DMs belonged to the fixture user plus listed recipients.
+				pids := []string{s.meID}
+				for _, u := range c.Recipients {
+					if u != nil && u.ID != s.meID {
+						pids = append(pids, u.ID)
+					}
+				}
+				c.ParticipantIDs = pids
+			}
 			s.channels[c.ID] = c
 		}
 	}
 	if st.Presences != nil {
-		s.presences = st.Presences
+		for id, p := range st.Presences {
+			s.presences[id] = p
+		}
+	}
+	s.ensureAuxLocked()
+	for uid := range s.users {
+		if _, ok := s.presences[uid]; !ok {
+			s.presences[uid] = "offline"
+		}
 	}
 	for _, g := range s.guilds {
 		linked := make([]*Channel, 0, len(g.Channels))
@@ -291,6 +348,14 @@ func (s *Store) loadPersisted(st *persistedState) {
 			}
 		}
 		g.Channels = linked
+		g.MemberCount = len(g.Members)
+		for _, m := range g.Members {
+			if m.User != nil {
+				if canonical, ok := s.users[m.User.ID]; ok {
+					m.User = canonical
+				}
+			}
+		}
 	}
 	for cid, msgs := range st.Messages {
 		if _, ok := s.channels[cid]; !ok {
@@ -308,6 +373,15 @@ func (s *Store) loadPersisted(st *persistedState) {
 			s.messages[cid] = []*Message{}
 		}
 	}
+	for _, msgs := range s.messages {
+		for _, m := range msgs {
+			if m.Author != nil {
+				if canonical, ok := s.users[m.Author.ID]; ok {
+					m.Author = canonical
+				}
+			}
+		}
+	}
 }
 
 func (s *Store) persistLocked() {
@@ -315,13 +389,21 @@ func (s *Store) persistLocked() {
 		return
 	}
 	s.ensureAuxLocked()
+	dmParts := make(map[string][]string, len(s.dmChannels))
+	for _, dm := range s.dmChannels {
+		dmParts[dm.ID] = append([]string(nil), dm.ParticipantIDs...)
+	}
 	st := persistedState{
-		Messages:   s.messages,
-		Guilds:     s.guilds,
-		GuildOrder: s.guildOrder,
-		Channels:   s.channels,
-		DMChannels: s.dmChannels,
-		Presences:  s.presences,
+		Messages:       s.messages,
+		Guilds:         s.guilds,
+		GuildOrder:     s.guildOrder,
+		Channels:       s.channels,
+		DMChannels:     s.dmChannels,
+		Presences:      s.presences,
+		Users:          s.users,
+		PasswordHashs:  s.passwordHashes,
+		Tokens:         s.tokens,
+		DMParticipants: dmParts,
 	}
 	b, err := json.MarshalIndent(st, "", " ")
 	if err != nil {
@@ -336,12 +418,16 @@ func (s *Store) persistLocked() {
 
 func New() *Store {
 	s := &Store{
-		users:    map[string]*User{},
-		tokens:   map[string]string{},
-		guilds:   map[string]*Guild{},
-		channels: map[string]*Channel{},
-		messages: map[string][]*Message{},
-		subs:     map[chan Event]struct{}{},
+		users:          map[string]*User{},
+		tokens:         map[string]string{},
+		passwordHashes: map[string]string{},
+		guilds:         map[string]*Guild{},
+		channels:       map[string]*Channel{},
+		messages:       map[string][]*Message{},
+		subs:           map[chan Event]struct{}{},
+		presences:      map[string]string{},
+		voiceStates:    map[string]*VoiceState{},
+		autoJoinGuild:  "160000000000000001",
 	}
 	s.seed()
 	return s
@@ -352,9 +438,18 @@ func (s *Store) seed() {
 	mika := &User{ID: "150000000000000002", Username: "mika", Discriminator: "0002"}
 	jules := &User{ID: "150000000000000003", Username: "jules", Discriminator: "0003"}
 	botty := &User{ID: "150000000000000004", Username: "botty", Discriminator: "0004", Bot: true}
+	// Seed showcase users with unusable random passwords (they exist as guild
+	// members/history authors; real users register their own accounts).
+	s.mu.Lock()
+	s.passwordHashes = make(map[string]string, 4)
+	raw := make([]byte, 24)
+	_, _ = rand.Read(raw)
+	seedHash, _ := bcryptHash(hex.EncodeToString(raw))
 	for _, u := range []*User{me, mika, jules, botty} {
 		s.users[u.ID] = u
+		s.passwordHashes[u.ID] = seedHash
 	}
+	s.mu.Unlock()
 	s.meID = me.ID
 
 	now := time.Now().UTC()
@@ -438,8 +533,8 @@ func (s *Store) seed() {
 		}
 	}
 
-	// DM with mika
-	dm := &Channel{ID: "180000000000000001", Type: ChannelDM, Recipients: []*User{mika}}
+	// DM with mika (belongs to fixture user + mika)
+	dm := &Channel{ID: "180000000000000001", Type: ChannelDM, Recipients: []*User{mika}, ParticipantIDs: []string{me.ID, mika.ID}}
 	s.channels[dm.ID] = dm
 	s.messages[dm.ID] = []*Message{}
 	s.dmChannels = []*Channel{dm}
@@ -475,23 +570,7 @@ func (s *Store) seed() {
 
 const g1GuildID = "160000000000000001"
 
-// Login accepts any credentials and issues a token for the fixture user.
-func (s *Store) Login(email, _ string) (string, *User) {
-	buf := make([]byte, 24)
-	_, _ = rand.Read(buf)
-	tok := "retro." + hex.EncodeToString(buf)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	u := s.users[s.meID]
-	if email != "" {
-		// keep the fixture user's email; any credentials are accepted in the emulator
-		_ = email
-	}
-	s.tokens[tok] = u.ID
-	return tok, u
-}
-
-// MeID returns the fixture user's ID.
+// MeID returns the legacy fixture user's ID (used only when dev auth is enabled).
 func (s *Store) MeID() string { return s.meID }
 
 func (s *Store) UserByToken(token string) (*User, bool) {
@@ -501,20 +580,35 @@ func (s *Store) UserByToken(token string) (*User, bool) {
 		return nil, false
 	}
 	id, ok := s.tokens[token]
-	if !ok && token == "fixture-token" {
+	if !ok && token == "fixture-token" && s.devAuth {
 		id, ok = s.meID, true
 	}
 	if !ok {
 		return nil, false
 	}
 	u, ok := s.users[id]
-	return u, ok
+	if !ok {
+		return nil, false
+	}
+	cp := *u
+	return &cp, true
 }
 
 func (s *Store) UserByID(id string) *User {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.users[id]
+}
+
+// PublicUserByID returns a copy of a user safe to show to other users (no email).
+func (s *Store) PublicUserByID(id string) (*User, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	u, ok := s.users[id]
+	if !ok {
+		return nil, false
+	}
+	return publicUser(u), true
 }
 
 // GuildsForUser returns the guild summaries visible to user.
@@ -591,12 +685,20 @@ func (s *Store) ChannelForUser(userID, channelID string) (*Channel, error) {
 	if err := s.canAccessLocked(userID, c); err != nil {
 		return nil, err
 	}
-	return cloneChannel(c), nil
+	return s.cloneChannelForViewerLocked(c, userID), nil
 }
 
 func (s *Store) canAccessLocked(userID string, c *Channel) error {
+	if userID == "" {
+		return ErrForbidden
+	}
 	if c.GuildID == "" {
-		return nil // DM: allow fixture user
+		for _, id := range c.ParticipantIDs {
+			if id == userID {
+				return nil
+			}
+		}
+		return ErrForbidden
 	}
 	g := s.guilds[c.GuildID]
 	if g == nil || findMember(g, userID) == nil {
@@ -605,12 +707,46 @@ func (s *Store) canAccessLocked(userID string, c *Channel) error {
 	return nil
 }
 
-func (s *Store) ChannelChannels(guildID string) ([]*Channel, error) {
+// CanAccessChannel reports whether userID can read/write a channel.
+func (s *Store) CanAccessChannel(userID, channelID string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	c, ok := s.channels[channelID]
+	if !ok {
+		return false
+	}
+	return s.canAccessLocked(userID, c) == nil
+}
+
+// EnsureGuildAccess returns ErrNotFound if guild does not exist or ErrForbidden
+// if userID is not a member.
+func (s *Store) EnsureGuildAccess(userID, guildID string) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	g, ok := s.guilds[guildID]
+	if !ok {
+		return ErrNotFound
+	}
+	if findMember(g, userID) == nil {
+		return ErrForbidden
+	}
+	return nil
+}
+
+// IsGuildMember reports whether userID belongs to guildID.
+func (s *Store) IsGuildMember(userID, guildID string) bool {
+	return s.EnsureGuildAccess(userID, guildID) == nil
+}
+
+func (s *Store) ChannelChannels(userID, guildID string) ([]*Channel, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	g, ok := s.guilds[guildID]
 	if !ok {
 		return nil, ErrNotFound
+	}
+	if findMember(g, userID) == nil {
+		return nil, ErrForbidden
 	}
 	out := make([]*Channel, 0, len(g.Channels))
 	for _, c := range g.Channels {
@@ -624,9 +760,39 @@ func (s *Store) DMChannelsForUser(userID string) []*Channel {
 	defer s.mu.RUnlock()
 	out := make([]*Channel, 0, len(s.dmChannels))
 	for _, c := range s.dmChannels {
-		out = append(out, cloneChannel(c))
+		if s.canAccessLocked(userID, c) == nil {
+			out = append(out, s.cloneChannelForViewerLocked(c, userID))
+		}
 	}
 	return out
+}
+
+// cloneChannelForViewerLocked returns a DM channel with `recipients` containing
+// only the *other* participants (what the 2017 client expects for each user).
+func (s *Store) cloneChannelForViewerLocked(c *Channel, viewerID string) *Channel {
+	cp := cloneChannel(c)
+	if c.GuildID != "" {
+		return cp
+	}
+	recips := make([]*User, 0, len(c.ParticipantIDs))
+	if len(c.ParticipantIDs) > 0 {
+		for _, id := range c.ParticipantIDs {
+			if id == viewerID {
+				continue
+			}
+			if u, ok := s.users[id]; ok {
+				recips = append(recips, publicUser(u))
+			}
+		}
+	} else {
+		for _, u := range c.Recipients {
+			if u != nil && u.ID != viewerID {
+				recips = append(recips, publicUser(u))
+			}
+		}
+	}
+	cp.Recipients = recips
+	return cp
 }
 
 func (s *Store) Members(guildID string) ([]*Member, error) {
@@ -639,6 +805,7 @@ func (s *Store) Members(guildID string) ([]*Member, error) {
 	out := make([]*Member, 0, len(g.Members))
 	for _, m := range g.Members {
 		cp := *m
+		cp.User = publicUser(m.User)
 		cp.Roles = append([]string{}, m.Roles...)
 		out = append(out, &cp)
 	}
@@ -710,7 +877,7 @@ func (s *Store) CreateMessage(channelID, authorID, content string, tts bool) (*M
 	c.LastMessageID = msg.ID
 	s.persistLocked()
 	ev := cloneMessage(msg)
-	s.publishLocked(Event{Type: "MESSAGE_CREATE", Data: ev})
+	s.publishLocked(Event{Type: "MESSAGE_CREATE", Data: ev, ChannelID: channelID})
 	return cloneMessage(msg), nil
 }
 
@@ -728,7 +895,7 @@ func (s *Store) EditMessage(channelID, messageID, authorID, content string) (*Me
 			m.EditedTimestamp = &ts
 			s.persistLocked()
 			ev := cloneMessage(m)
-			s.publishLocked(Event{Type: "MESSAGE_UPDATE", Data: ev})
+			s.publishLocked(Event{Type: "MESSAGE_UPDATE", Data: ev, ChannelID: channelID})
 			return cloneMessage(m), nil
 		}
 	}
@@ -746,7 +913,7 @@ func (s *Store) DeleteMessage(channelID, messageID, authorID string) error {
 			}
 			s.messages[channelID] = append(list[:i], list[i+1:]...)
 			s.persistLocked()
-			s.publishLocked(Event{Type: "MESSAGE_DELETE", Data: map[string]any{"id": messageID, "channel_id": channelID}})
+			s.publishLocked(Event{Type: "MESSAGE_DELETE", Data: map[string]any{"id": messageID, "channel_id": channelID}, ChannelID: channelID})
 			return nil
 		}
 	}
@@ -757,6 +924,11 @@ func (s *Store) DeleteMessage(channelID, messageID, authorID string) error {
 func (s *Store) AddReaction(channelID, messageID, userID, emoji string) (*Message, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if c, ok := s.channels[channelID]; !ok {
+		return nil, ErrNotFound
+	} else if err := s.canAccessLocked(userID, c); err != nil {
+		return nil, err
+	}
 	list := s.messages[channelID]
 	for _, m := range list {
 		if m.ID != messageID {
@@ -765,20 +937,29 @@ func (s *Store) AddReaction(channelID, messageID, userID, emoji string) (*Messag
 		for i := range m.Reactions {
 			if m.Reactions[i].Emoji.Name == emoji && m.Reactions[i].Emoji.ID == nil {
 				m.Reactions[i].Count++
-				if userID == s.meID {
-					m.Reactions[i].Me = true
-				}
 				data := map[string]any{"user_id": userID, "channel_id": channelID, "message_id": messageID, "emoji": m.Reactions[i].Emoji}
-				s.publishLocked(Event{Type: "MESSAGE_REACTION_ADD", Data: data})
-				return cloneMessage(m), nil
+				s.publishLocked(Event{Type: "MESSAGE_REACTION_ADD", Data: data, ChannelID: channelID})
+				out := cloneMessage(m)
+				for j := range out.Reactions {
+					if out.Reactions[j].Emoji.Name == emoji {
+						out.Reactions[j].Me = true
+					}
+				}
+				return out, nil
 			}
 		}
-		r := Reaction{Count: 1, Me: userID == s.meID, Emoji: Emoji{Name: emoji}}
+		r := Reaction{Count: 1, Me: false, Emoji: Emoji{Name: emoji}}
 		m.Reactions = append(m.Reactions, r)
 		s.persistLocked()
 		data := map[string]any{"user_id": userID, "channel_id": channelID, "message_id": messageID, "emoji": r.Emoji}
-		s.publishLocked(Event{Type: "MESSAGE_REACTION_ADD", Data: data})
-		return cloneMessage(m), nil
+		s.publishLocked(Event{Type: "MESSAGE_REACTION_ADD", Data: data, ChannelID: channelID})
+		out := cloneMessage(m)
+		for j := range out.Reactions {
+			if out.Reactions[j].Emoji.Name == emoji {
+				out.Reactions[j].Me = true
+			}
+		}
+		return out, nil
 	}
 	return nil, ErrNotFound
 }
@@ -795,7 +976,7 @@ func (s *Store) Typing(channelID, userID string) error {
 	}
 	s.publishLocked(Event{Type: "TYPING_START", Data: map[string]any{
 		"channel_id": channelID, "user_id": userID, "timestamp": time.Now().Unix(),
-	}})
+	}, ChannelID: channelID})
 	return nil
 }
 
@@ -847,8 +1028,12 @@ func (s *Store) UserSettings() map[string]any {
 
 func cloneChannel(c *Channel) *Channel {
 	cp := *c
+	cp.ParticipantIDs = append([]string(nil), c.ParticipantIDs...)
 	if c.Recipients != nil {
-		cp.Recipients = append([]*User{}, c.Recipients...)
+		cp.Recipients = make([]*User, 0, len(c.Recipients))
+		for _, u := range c.Recipients {
+			cp.Recipients = append(cp.Recipients, publicUser(u))
+		}
 	}
 	if c.PermissionOverwrites != nil {
 		cp.PermissionOverwrites = append([]Overwrite{}, c.PermissionOverwrites...)
@@ -858,11 +1043,15 @@ func cloneChannel(c *Channel) *Channel {
 
 func cloneMessage(m *Message) *Message {
 	cp := *m
+	cp.Author = publicUser(m.Author)
 	if m.EditedTimestamp != nil {
 		t := *m.EditedTimestamp
 		cp.EditedTimestamp = &t
 	}
-	cp.Mentions = append([]*User{}, m.Mentions...)
+	cp.Mentions = make([]*User, 0, len(m.Mentions))
+	for _, u := range m.Mentions {
+		cp.Mentions = append(cp.Mentions, publicUser(u))
+	}
 	cp.MentionRoles = append([]string{}, m.MentionRoles...)
 	cp.Attachments = append([]any{}, m.Attachments...)
 	cp.Embeds = append([]any{}, m.Embeds...)
@@ -880,6 +1069,7 @@ func cloneGuild(g *Guild) *Guild {
 	cp.Members = make([]*Member, 0, len(g.Members))
 	for _, m := range g.Members {
 		mc := *m
+		mc.User = publicUser(m.User)
 		mc.Roles = append([]string{}, m.Roles...)
 		cp.Members = append(cp.Members, &mc)
 	}

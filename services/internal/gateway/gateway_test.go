@@ -27,10 +27,11 @@ type frame struct {
 }
 
 type env struct {
-	store *store.Store
-	api   *httptest.Server
-	gw    *httptest.Server
-	token string
+	store  *store.Store
+	api    *httptest.Server
+	gw     *httptest.Server
+	token  string
+	userID string
 }
 
 func setup(t *testing.T) *env {
@@ -41,9 +42,9 @@ func setup(t *testing.T) *env {
 	apiTS := httptest.NewServer(api.New(st, "ws"+strings.TrimPrefix(gwTS.URL, "http")))
 	t.Cleanup(func() { apiTS.Close(); gwTS.Close() })
 
-	resp, err := http.Post(apiTS.URL+"/api/v6/auth/login", "application/json", strings.NewReader(`{"email":"retro@discord2017.local","password":"hunter2"}`))
+	resp, err := http.Post(apiTS.URL+"/api/v6/auth/register", "application/json", strings.NewReader(`{"email":"alice@example.com","username":"alice","password":"correct-horse-battery"}`))
 	if err != nil {
-		t.Fatalf("login: %v", err)
+		t.Fatalf("register: %v", err)
 	}
 	defer resp.Body.Close()
 	var out struct {
@@ -51,12 +52,13 @@ func setup(t *testing.T) *env {
 		User  *store.User `json:"user"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		t.Fatalf("decode login: %v", err)
+		t.Fatalf("decode register: %v", err)
 	}
-	if out.Token == "" || out.User == nil || out.User.Username != "retro" {
-		t.Fatalf("bad login response: %+v", out)
+	if out.Token == "" || out.User == nil || out.User.Username != "alice" {
+		t.Fatalf("bad register response: %+v", out)
 	}
-	return &env{store: st, api: apiTS, gw: gwTS, token: out.Token}
+	e := &env{store: st, api: apiTS, gw: gwTS, token: out.Token, userID: out.User.ID}
+	return e
 }
 
 func (e *env) wsURL(enc string, compress bool) string {
@@ -162,7 +164,7 @@ func TestGatewayJSONIdentifyHeartbeatAndDispatch(t *testing.T) {
 	if err := json.Unmarshal(ready.D, &readyD); err != nil {
 		t.Fatalf("ready decode: %v (raw=%s)", err, ready.D)
 	}
-	if readyD.V != 6 || readyD.SessionID == "" || readyD.User.ID != "150000000000000001" || len(readyD.Guilds) != 2 {
+	if readyD.V != 6 || readyD.SessionID == "" || readyD.User.ID != e.userID || len(readyD.Guilds) != 1 {
 		t.Fatalf("unexpected READY: %s", ready.D)
 	}
 
@@ -177,10 +179,6 @@ func TestGatewayJSONIdentifyHeartbeatAndDispatch(t *testing.T) {
 	}
 	if chs, _ := guild["channels"].([]any); len(chs) != 4 {
 		t.Fatalf("guild channels=%d", len(chs))
-	}
-	gc2 := readJSONFrame(t, c)
-	if gc2.T != "GUILD_CREATE" || gc2.S != 3 {
-		t.Fatalf("expected second GUILD_CREATE seq 3, got %+v", gc2)
 	}
 
 	// Heartbeat -> ACK
@@ -202,11 +200,11 @@ func TestGatewayJSONIdentifyHeartbeatAndDispatch(t *testing.T) {
 	if err := json.Unmarshal(ev.D, &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.ID != msg.ID || got.Content != "hello from the integration test" || got.Author == nil || got.Author.ID != "150000000000000001" {
+	if got.ID != msg.ID || got.Content != "hello from the integration test" || got.Author == nil || got.Author.ID != e.userID {
 		t.Fatalf("unexpected message event: %+v", got)
 	}
-	if ev.S != 4 {
-		t.Fatalf("expected seq 4, got %d", ev.S)
+	if ev.S != 3 {
+		t.Fatalf("expected seq 3, got %d", ev.S)
 	}
 
 	// REST GET returns newest first
@@ -282,10 +280,9 @@ func TestGatewayETFIdentify(t *testing.T) {
 	if v, _ := protocol.GetInt(d["v"]); v != 6 {
 		t.Fatalf("ready v=%v", d["v"])
 	}
-	if user, ok := d["user"].(map[string]any); !ok || protocol.KeyString(user["username"]) != "retro" {
+	if user, ok := d["user"].(map[string]any); !ok || protocol.KeyString(user["username"]) != "alice" {
 		t.Fatalf("ready user=%v", d["user"])
 	}
-	_ = readETF() // GUILD_CREATE
 	_ = readETF() // GUILD_CREATE
 }
 

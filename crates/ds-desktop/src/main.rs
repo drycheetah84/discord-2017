@@ -167,10 +167,9 @@ fn main() -> wry::Result<()> {
         .build(&event_loop)
         .unwrap();
 
-    // Fallback token/gateway seed so even direct loads boot against our backend.
+    // Gateway seed only — never inject a token; users authenticate via the 2017 Login UI.
     let init_js = r#"
 try {
-  if (!localStorage.getItem('token')) localStorage.setItem('token', JSON.stringify('fixture-token'));
   var g = localStorage.getItem('gatewayURL');
   if (!g || g.indexOf('127.0.0.1:8081') === -1) localStorage.setItem('gatewayURL', JSON.stringify('ws://127.0.0.1:8081'));
 } catch (e) {}

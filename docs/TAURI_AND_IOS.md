@@ -109,9 +109,43 @@ Because iOS `localhost` is the phone itself, run the Go backend on your PC and c
 3. Find your PC's LAN IPv4 (`ipconfig` → e.g. `192.168.1.50`).
 4. On iPhone (same Wi-Fi), open the sideloaded app → **Connect to Server** screen → enter `http://192.168.1.50:8080` → **Connect**.
    - Gateway WS is derived automatically as `ws://192.168.1.50:8081`.
-   - Emails/password on the login screen: emulator accepts anything (or prefilled fixture).
+   - Accounts use real registration and login (see **Production accounts & VPS backend** below). `fixture-token` is disabled unless `-dev-auth` is passed.
 5. To switch servers later, open with `?config=1` (or clear app data).
 
 ## Windows Tauri workflow
 
 `.github/workflows/windows-tauri.yml` builds a Windows installer on `windows-latest` with `tauri-apps/tauri-action@v0` and uploads `.msi`/`.exe` bundles as an artifact. Also manual-triggerable from Actions → **Build Windows Tauri Desktop**.
+
+## Production accounts & VPS backend
+
+The backend runs **real multi-user authentication** (no shared `retro` account):
+
+- `POST /api/v6/auth/register` `{email, username, password}` creates an account, hashes the password with **bcrypt**, assigns a unique `username#0000` discriminator, and returns `{token}`. New accounts automatically join the community server `Discord 2017` so they land in `#general` with everyone.
+- `POST /api/v6/auth/login` `{email, password}` verifies bcrypt and returns `{token}` (login UI uses email; API also accepts `username#1234`).
+- `POST /api/v6/auth/logout` revokes the calling token.
+- Users, bcrypt hashes, tokens (sessions survive server restarts), guilds, DMs, and messages persist in `messages.json`. Password hashes are never serialized into API responses.
+- Per-user isolation on both REST and Gateway: DMs are only visible to their two participants; guild channels/messages/guilds only to members. Events fan out per user, never broadcast DM/private-guild traffic to others.
+- Rate limiting on `/auth/login` and `/auth/register` per IP. Unauthenticated users are sent to the authentic March 2017 `/login` screen (with link to `/register`).
+
+### Live VPS deployment (`15.204.100.118`)
+
+Running as non-root user systemd service `team` (`discord2017.service`, `Linger=yes`, `enabled` + `Restart=always`):
+
+| Service | Public address |
+| --- | --- |
+| REST API v6 | `http://15.204.100.118:18090/api/v6` |
+| Gateway WS v6 | `ws://15.204.100.118:18091` (also advertised by `GET /api/v6/gateway`) |
+| Voice WS v4 | `ws://15.204.100.118:18092` (`15.204.100.118:18092`) |
+| Voice UDP relay | `15.204.100.118:18093` |
+| Unified loopback listener | `127.0.0.1:18089` (`/api/...`, `/gw`, `/voice` on one port for an HTTPS reverse proxy/tunnel) |
+
+- The **iOS IPA** built by `codemagic.yaml` bakes `http://15.204.100.118:18090` as its default server, so on first launch the iPhone connects straight to the VPS and opens the 2017 **Login** screen — tap **Register** to create an account, **Login** to sign in.
+- Useful VPS management commands (SSH as `team`):
+  - `systemctl --user status discord2017`
+  - `systemctl --user restart discord2017`
+  - `journalctl --user -u discord2017 -f`
+- Update/redeploy from Windows after code changes:
+  ```powershell
+  python deploy/update_vps.py --host 15.204.100.118 --user team
+  ```
+- **HTTPS note:** traffic to `http://15.204.100.118:18090` is unencrypted over the internet. To get real `https://` + `wss://` without root or touching existing tunnels, run a dedicated named Cloudflare Tunnel (or Caddy on a host with ports 80/443) pointing at the unified loopback listener `http://127.0.0.1:18089` and start the backend with `-gateway-url auto` (already default). Over HTTPS, `/api/v6/gateway` automatically advertises `wss://<host>/gw` and voice endpoints use that TLS host.

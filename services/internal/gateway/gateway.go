@@ -13,6 +13,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -67,6 +68,7 @@ type client struct {
 	conn     *websocket.Conn
 	enc      string
 	compress bool
+	voiceEP  string
 	send     chan frame
 	done     chan struct{}
 	once     sync.Once
@@ -102,26 +104,62 @@ func New(st *store.Store) *Server {
 
 func (s *Server) hubLoop(ch chan store.Event) {
 	for ev := range ch {
+		// Snapshot connected clients briefly so store permission checks never run
+		// while holding the gateway mutex (avoids lock-order inversions).
 		s.mu.Lock()
-		s.broadcastLocked(ev.Type, ev.Data)
+		targets := make([]*client, 0, len(s.clients))
+		for c := range s.clients {
+			if c.session != nil {
+				targets = append(targets, c)
+			}
+		}
 		s.mu.Unlock()
+
+		for _, c := range targets {
+			s.mu.Lock()
+			if c.session == nil {
+				s.mu.Unlock()
+				continue
+			}
+			uid := c.session.userID
+			s.mu.Unlock()
+
+			if !s.eventVisibleTo(ev, uid) {
+				continue
+			}
+			d := ev.Data
+			if ev.ChannelID != "" && (ev.Type == "CHANNEL_CREATE" || ev.Type == "CHANNEL_UPDATE") {
+				if ch, err := s.Store.ChannelForUser(uid, ev.ChannelID); err == nil {
+					d = ch
+				}
+			}
+			s.mu.Lock()
+			if c.session != nil && c.session.userID == uid {
+				sess := c.session
+				sess.seq++
+				sess.hist = append(sess.hist, histEntry{sess.seq, ev.Type, d})
+				if len(sess.hist) > 256 {
+					sess.hist = sess.hist[len(sess.hist)-256:]
+				}
+				c.enqueue(frame{op: OpDispatch, t: ev.Type, s: sess.seq, hasS: true, d: d})
+			}
+			s.mu.Unlock()
+		}
 	}
 }
 
-// broadcastLocked enqueues a DISPATCH to every identified client, bumping each session's seq.
-func (s *Server) broadcastLocked(t string, d any) {
-	for c := range s.clients {
-		if c.session == nil {
-			continue
-		}
-		sess := c.session
-		sess.seq++
-		sess.hist = append(sess.hist, histEntry{sess.seq, t, d})
-		if len(sess.hist) > 256 {
-			sess.hist = sess.hist[len(sess.hist)-256:]
-		}
-		c.enqueue(frame{op: OpDispatch, t: t, s: sess.seq, hasS: true, d: d})
+// eventVisibleTo enforces per-user visibility for gateway dispatches.
+func (s *Server) eventVisibleTo(ev store.Event, userID string) bool {
+	if ev.UserID != "" {
+		return ev.UserID == userID
 	}
+	if ev.ChannelID != "" {
+		return s.Store.CanAccessChannel(userID, ev.ChannelID)
+	}
+	if ev.GuildID != "" {
+		return s.Store.IsGuildMember(userID, ev.GuildID)
+	}
+	return true
 }
 
 // dispatchTo sends a DISPATCH to a single client.
@@ -159,7 +197,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	c := &client{
 		srv: s, conn: conn, enc: enc, compress: compress,
-		send: make(chan frame, 256), done: make(chan struct{}),
+		voiceEP: voiceEndpointForRequest(r),
+		send:    make(chan frame, 256), done: make(chan struct{}),
 	}
 	s.mu.Lock()
 	s.clients[c] = struct{}{}
@@ -178,11 +217,27 @@ func (c *client) cleanup() {
 	s := c.srv
 	s.mu.Lock()
 	delete(s.clients, c)
-	if c.session != nil && c.session.c == c {
-		c.session.c = nil
+	uid := ""
+	if c.session != nil {
+		uid = c.session.userID
+		if c.session.c == c {
+			c.session.c = nil
+		}
 	}
 	c.session = nil
+	stillOnline := false
+	if uid != "" {
+		for other := range s.clients {
+			if other.session != nil && other.session.userID == uid {
+				stillOnline = true
+				break
+			}
+		}
+	}
 	s.mu.Unlock()
+	if uid != "" && !stillOnline {
+		s.Store.MarkOffline(uid)
+	}
 	c.once.Do(func() { close(c.done) })
 	_ = c.conn.Close()
 }
@@ -343,6 +398,7 @@ func (c *client) handleIdentify(payload map[string]any) error {
 	c.session = sess
 	sess.c = c
 	c.srv.mu.Unlock()
+	c.srv.Store.TouchOnline(user.ID)
 	log.Printf("gateway: IDENTIFY user=%s#%s session=%s encoding=%s compress=%v", user.Username, user.Discriminator, sess.id, c.enc, c.compress)
 
 	// READY: send full guild objects (both March & Nov 2017 clients handle full guilds in READY).
@@ -457,9 +513,13 @@ func (c *client) handleVoiceState(payload map[string]any) {
 	if channelID != "" {
 		c.srv.mu.Lock()
 		if c.session != nil {
+			ep := c.voiceEP
 			c.srv.mu.Unlock()
+			if ep == "" {
+				ep = voiceAdvertiseEndpoint()
+			}
 			c.srv.dispatchTo(c, "VOICE_SERVER_UPDATE", map[string]any{
-				"token": c.srv.Store.IssueVoiceToken(userID, guildID, channelID), "guild_id": guildID, "endpoint": voiceAdvertiseEndpoint(),
+				"token": c.srv.Store.IssueVoiceToken(userID, guildID, channelID), "guild_id": guildID, "endpoint": ep,
 			})
 			return
 		}
@@ -479,8 +539,8 @@ func (c *client) handleGuildMembers(payload map[string]any) {
 		anyMembers = append(anyMembers, m)
 	}
 	c.srv.dispatchTo(c, "GUILD_MEMBERS_CHUNK", map[string]any{
-		"guild_id": guildID,
-		"members":  anyMembers,
+		"guild_id":    guildID,
+		"members":     anyMembers,
 		"chunk_index": 0, "chunk_count": 1,
 	})
 }
@@ -500,4 +560,22 @@ func voiceAdvertiseEndpoint() string {
 		return v
 	}
 	return "localhost:8082"
+}
+
+// voiceEndpointForRequest picks the voice gateway host a client can reach:
+// when connected through an HTTPS proxy/tunnel, voice WebSocket upgrades arrive
+// on the same TLS hostname (routed by v=4 / path), otherwise use env/direct host.
+func voiceEndpointForRequest(r *http.Request) string {
+	proto := r.Header.Get("X-Forwarded-Proto")
+	if proto == "" {
+		if r.TLS != nil {
+			proto = "https"
+		} else {
+			proto = "http"
+		}
+	}
+	if strings.HasPrefix(strings.TrimSpace(proto), "https") && r.Host != "" {
+		return r.Host
+	}
+	return voiceAdvertiseEndpoint()
 }

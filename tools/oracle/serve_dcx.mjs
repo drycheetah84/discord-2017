@@ -17,7 +17,7 @@ const port = Number(opt("--port", "24100"));
 const defaultVersion = opt("--version", "20170330");
 const API_TARGET = "localhost:8080/api";
 const GATEWAY = "ws://127.0.0.1:8081";
-const TOKEN = "fixture-token";
+const TOKEN = process.env.DCX_TOKEN || "";
 
 const MIME = {
   ".js": "application/javascript; charset=utf-8",
@@ -55,7 +55,8 @@ function htmlPatched(raw) {
   let html = raw.replace(/^\s*<\?php[\s\S]*?\?>\s*/, "");
   html = html.replace(/\s+integrity="[^"]*"/g, "");
   html = html.replaceAll("wss://gateway.discord.gg", GATEWAY);
-  const inject = `<script>try{localStorage.setItem("token", JSON.stringify(${JSON.stringify(TOKEN)}));localStorage.setItem("gatewayURL", JSON.stringify(${JSON.stringify(GATEWAY)}));}catch(e){}</script>`;
+  const tokenJs = TOKEN ? `localStorage.setItem("token", JSON.stringify(${JSON.stringify(TOKEN)}));` : "";
+  const inject = `<script>try{${tokenJs}localStorage.setItem("gatewayURL", JSON.stringify(${JSON.stringify(GATEWAY)}));}catch(e){}</script>`;
   if (html.includes("</head>")) html = html.replace("</head>", inject + "</head>");
   else html = inject + html;
   return html;

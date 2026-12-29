@@ -118,6 +118,35 @@ func (s *Store) SetStatus(userID, status string) error {
 	return nil
 }
 
+// TouchOnline marks a user online without emitting a PRESENCE_UPDATE dispatch
+// (used during gateway IDENTIFY before READY is built).
+func (s *Store) TouchOnline(userID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.users[userID]; !ok {
+		return
+	}
+	s.ensureAuxLocked()
+	s.presences[userID] = "online"
+	s.persistLocked()
+}
+
+// MarkOffline marks a user offline when their last gateway session disconnects.
+func (s *Store) MarkOffline(userID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.users[userID]; !ok {
+		return
+	}
+	s.ensureAuxLocked()
+	if s.presences[userID] == "offline" {
+		return
+	}
+	s.presences[userID] = "offline"
+	s.persistLocked()
+	s.publishLocked(Event{Type: "PRESENCE_UPDATE", Data: presencePayload(userID, "offline")})
+}
+
 // VoiceSet joins/moves/updates or leaves (channelID == "") a voice channel.
 func (s *Store) VoiceSet(userID, guildID, channelID string, selfMute, selfDeaf bool) error {
 	s.mu.Lock()
@@ -130,7 +159,7 @@ func (s *Store) VoiceSet(userID, guildID, channelID string, selfMute, selfDeaf b
 		delete(s.voiceStates, userID)
 		s.publishLocked(Event{Type: "VOICE_STATE_UPDATE", Data: voiceStatePayload(&VoiceState{
 			GuildID: guildID, UserID: userID, SelfMute: selfMute, SelfDeaf: selfDeaf,
-		})})
+		}), GuildID: guildID})
 		return nil
 	}
 	g, ok := s.guilds[guildID]
@@ -153,7 +182,7 @@ func (s *Store) VoiceSet(userID, guildID, channelID string, selfMute, selfDeaf b
 	vs.SelfDeaf = selfDeaf
 	vs.Mute = selfMute
 	vs.Deaf = selfDeaf
-	s.publishLocked(Event{Type: "VOICE_STATE_UPDATE", Data: voiceStatePayload(vs)})
+	s.publishLocked(Event{Type: "VOICE_STATE_UPDATE", Data: voiceStatePayload(vs), GuildID: guildID})
 	return nil
 }
 
@@ -193,7 +222,7 @@ func (s *Store) CreateGuild(ownerID, name string) (*Guild, error) {
 	s.persistLocked()
 	cp := cloneGuild(g)
 	s.fillGuildExtrasLocked(cp)
-	s.publishLocked(Event{Type: "GUILD_CREATE", Data: cp})
+	s.publishLocked(Event{Type: "GUILD_CREATE", Data: cp, GuildID: gid})
 	return cloneGuild(g), nil
 }
 
@@ -232,7 +261,7 @@ func (s *Store) CreateChannel(guildID, name string, kind int) (*Channel, error) 
 	s.messages[cid] = []*Message{}
 	s.persistLocked()
 	ev := cloneChannel(ch)
-	s.publishLocked(Event{Type: "CHANNEL_CREATE", Data: ev})
+	s.publishLocked(Event{Type: "CHANNEL_CREATE", Data: ev, GuildID: guildID, ChannelID: ch.ID})
 	return cloneChannel(ch), nil
 }
 
@@ -252,42 +281,59 @@ func (s *Store) RenameGuild(guildID, name string) (*Guild, error) {
 	s.persistLocked()
 	cp := cloneGuild(g)
 	s.fillGuildExtrasLocked(cp)
-	s.publishLocked(Event{Type: "GUILD_UPDATE", Data: cp})
+	s.publishLocked(Event{Type: "GUILD_UPDATE", Data: cp, GuildID: guildID})
 	return cp, nil
 }
 
-// OpenDM finds or creates a 1:1 DM channel with another user.
+// OpenDM finds or creates a 1:1 DM channel strictly between userID and recipientID.
 func (s *Store) OpenDM(userID, recipientID string) (*Channel, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, ok := s.users[recipientID]; !ok {
 		return nil, ErrNotFound
 	}
+	if userID == recipientID {
+		return nil, ErrForbidden
+	}
 	for _, dm := range s.dmChannels {
-		for _, u := range dm.Recipients {
-			if u != nil && u.ID == recipientID {
-				return cloneChannel(dm), nil
-			}
+		if len(dm.ParticipantIDs) != 2 {
+			continue
+		}
+		p0, p1 := dm.ParticipantIDs[0], dm.ParticipantIDs[1]
+		if (p0 == userID && p1 == recipientID) || (p0 == recipientID && p1 == userID) {
+			return s.cloneChannelForViewerLocked(dm, userID), nil
 		}
 	}
 	cid := s.snow.Next()
-	dm := &Channel{ID: cid, Type: ChannelDM, Recipients: []*User{s.users[recipientID]}}
+	dm := &Channel{
+		ID: cid, Type: ChannelDM,
+		Recipients:     []*User{s.users[recipientID]},
+		ParticipantIDs: []string{userID, recipientID},
+	}
 	s.dmChannels = append(s.dmChannels, dm)
 	s.channels[cid] = dm
 	s.messages[cid] = []*Message{}
 	s.persistLocked()
-	return cloneChannel(dm), nil
+	s.publishLocked(Event{Type: "CHANNEL_CREATE", Data: cloneChannel(dm), ChannelID: dm.ID})
+	return s.cloneChannelForViewerLocked(dm, userID), nil
 }
 
 // PinMessage pins or unpins a message and broadcasts MESSAGE_UPDATE.
-func (s *Store) PinMessage(channelID, messageID string, pin bool) error {
+func (s *Store) PinMessage(userID, channelID, messageID string, pin bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	c, ok := s.channels[channelID]
+	if !ok {
+		return ErrNotFound
+	}
+	if err := s.canAccessLocked(userID, c); err != nil {
+		return err
+	}
 	for _, m := range s.messages[channelID] {
 		if m.ID == messageID {
 			m.Pinned = pin
 			s.persistLocked()
-			s.publishLocked(Event{Type: "MESSAGE_UPDATE", Data: cloneMessage(m)})
+			s.publishLocked(Event{Type: "MESSAGE_UPDATE", Data: cloneMessage(m), ChannelID: channelID})
 			return nil
 		}
 	}
