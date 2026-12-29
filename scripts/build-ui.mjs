@@ -44,8 +44,9 @@ function findSource() {
   if (exists(path.join(target, "assets"))) return target;
   console.log("[ui] DiscordCX snapshot not on disk; sparse-cloning Troplo/DiscordCX (20170330)...");
   fs.mkdirSync(path.dirname(cacheRepo), { recursive: true });
-  execFileSync("git", ["clone", "--depth", "1", "--filter=blob:none", "--sparse", "https://github.com/Troplo/DiscordCX.git", cacheRepo], { stdio: "inherit" });
+  execFileSync("git", ["-c", "core.longpaths=true", "clone", "--no-checkout", "--depth", "1", "--filter=blob:none", "--sparse", "https://github.com/Troplo/DiscordCX.git", cacheRepo], { stdio: "inherit" });
   execFileSync("git", ["-C", cacheRepo, "sparse-checkout", "set", "20170330"], { stdio: "inherit" });
+  execFileSync("git", ["-C", cacheRepo, "checkout"], { stdio: "inherit" });
   return target;
 }
 
