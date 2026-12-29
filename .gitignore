@@ -24,3 +24,6 @@ Thumbs.db
 /src-tauri/target/
 /data/
 /ios-dd/
+
+/quest3-diagnostics/
+

@@ -53,7 +53,7 @@ gh auth login -h github.com -p https -w
 .\scripts\push-github.ps1 -RepoName discord-2017-rebuilt -Visibility private
 ```
 
-Private repos can use GitHub Actions free minutes (`macos-14` costs 10x minutes per minute — free plan includes 2,000 Linux-equivalent minutes/month; an iOS build takes ~20–35 min → roughly 6–12 runs/month on the free tier). Public repos have unlimited standard runner minutes.
+Private repos can use GitHub Actions free minutes (`macos-latest` costs 10x minutes per minute — free plan includes 2,000 Linux-equivalent minutes/month; an iOS build takes ~20–35 min → roughly 6–12 runs/month on the free tier). Public repos have unlimited standard runner minutes.
 
 ### Copyright note (what gets pushed)
 
@@ -62,7 +62,7 @@ Private repos can use GitHub Actions free minutes (`macos-14` costs 10x minutes 
 
 ## Building the iOS IPA via GitHub Actions
 
-Workflow: `.github/workflows/ios-unsigned-ipa.yml` — runs on `macos-14` (Apple Silicon + Xcode). It:
+Workflow: `.github/workflows/ios-unsigned-ipa.yml` — runs on `macos-latest` (Apple Silicon + Xcode). It:
 1. Installs Rust (`aarch64-apple-ios`) and npm deps.
 2. Builds `ui-dist` (`scripts/build-ui.mjs` sparse-clones DiscordCX on the runner).
 3. Runs `npx tauri ios init --ci --skip-targets-install`.
