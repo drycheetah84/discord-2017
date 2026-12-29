@@ -1,0 +1,17 @@
+{
+  "name": "discord2017",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "build:ui": "node scripts/build-ui.mjs",
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "desktop": "cargo run -p ds-desktop",
+    "backend": "cd services && go run ./cmd/server"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1"
+  },
+  "description": "2017 Discord client (Tauri + real 2017 UI) backed by Go REST/Gateway/Voice services"
+}

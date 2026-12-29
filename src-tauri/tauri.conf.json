@@ -1,0 +1,39 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Discord 2017",
+  "version": "0.1.0",
+  "identifier": "com.retro2017.client",
+  "build": {
+    "beforeDevCommand": "node scripts/build-ui.mjs",
+    "frontendDist": "../ui-dist",
+    "beforeBuildCommand": "node scripts/build-ui.mjs"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Discord 2017",
+        "width": 1280,
+        "height": 720,
+        "minWidth": 940,
+        "minHeight": 500,
+        "resizable": true,
+        "fullscreen": false,
+        "backgroundColor": "#2f3136"
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self' http: https: data: blob: tauri: ipc:; connect-src 'self' http: https: ws: wss: ipc: tauri:; img-src 'self' http: https: data: blob:; media-src 'self' http: https: data: blob:; font-src 'self' http: https: data:; style-src 'self' 'unsafe-inline' http: https:; script-src 'self' 'unsafe-inline' 'unsafe-eval' http: https:"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ]
+  }
+}

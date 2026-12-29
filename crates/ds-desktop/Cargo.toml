@@ -1,0 +1,13 @@
+[package]
+name = "ds-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "discord2017-desktop"
+path = "src/main.rs"
+
+[dependencies]
+tao = "0.38.0"
+wry = { version = "0.58.2", features = ["devtools"] }

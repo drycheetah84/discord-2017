@@ -1,0 +1,46 @@
+name: Build Windows Tauri Desktop
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'src-tauri/**'
+      - 'scripts/**'
+      - 'package.json'
+      - '.github/workflows/windows-tauri.yml'
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Build self-contained 2017 UI bundle
+        run: node scripts/build-ui.mjs
+
+      - name: Build Tauri Windows installer
+        uses: tauri-apps/tauri-action@v0
+        with:
+          releaseName: Discord 2017
+          releaseBody: Tauri build of the 2017 Discord UI backed by the Go emulator services.
+
+      - name: Upload Windows bundles as workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Discord2017-Windows-bundles
+          path: |
+            src-tauri/target/release/bundle/msi/*.msi
+            src-tauri/target/release/bundle/nsis/*.exe
+          if-no-files-found: warn

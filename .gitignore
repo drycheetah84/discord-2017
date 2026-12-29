@@ -1,0 +1,26 @@
+# artifacts (original binaries / extracted asars / archived web bundle) - keep local, don't commit
+/artifacts/
+
+# rust
+/target/
+**/*.rs.bk
+
+# go
+/services/bin/
+*.exe
+*.test
+*.out
+
+# node
+node_modules/
+
+# misc
+*.log
+.DS_Store
+Thumbs.db
+/ui-dist/
+/.cache/
+/src-tauri/gen/
+/src-tauri/target/
+/data/
+/ios-dd/

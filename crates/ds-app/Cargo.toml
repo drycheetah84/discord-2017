@@ -1,0 +1,19 @@
+[package]
+name = "ds-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "discord2017"
+path = "src/main.rs"
+
+[dependencies]
+ds-core = { path = "../ds-core" }
+ds-client = { path = "../ds-client" }
+ds-voice = { path = "../ds-voice" }
+ds-ui = { path = "../ds-ui" }
+gpui = "0.3.0"
+gpui_platform = { version = "0.3.0", default-features = false, features = ["font-kit", "wayland", "x11"] }
+tokio = { version = "1", features = ["rt", "time", "net"] }
+serde_json = "1"

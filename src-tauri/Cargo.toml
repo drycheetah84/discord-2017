@@ -1,0 +1,18 @@
+[package]
+name = "discord2017-tauri"
+version = "0.1.0"
+description = "Discord 2017 — original 2017 UI on Tauri backed by Go services"
+edition = "2021"
+
+[lib]
+name = "discord2017_tauri_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+
+[features]
+default = []
