@@ -87,7 +87,3 @@ workflows:
 
     artifacts:
       - build/ios/Discord2017-unsigned.ipa
-
-    publishing:
-      email:
-        recipients: []
