@@ -139,7 +139,7 @@ Running as non-root user systemd service `team` (`discord2017.service`, `Linger=
 | Voice UDP relay | `15.204.100.118:18093` |
 | Unified loopback listener | `127.0.0.1:18089` (`/api/...`, `/gw`, `/voice` on one port for an HTTPS reverse proxy/tunnel) |
 
-- The **iOS IPA** built by `codemagic.yaml` bakes `http://15.204.100.118:18090` as its default server, so on first launch the iPhone connects straight to the VPS and opens the 2017 **Login** screen — tap **Register** to create an account, **Login** to sign in.
+- The **iOS IPA** built by `codemagic.yaml` bakes `https://chat.fluxless.net` as its default server (encrypted HTTPS + WSS through Cloudflare Tunnel), so on first launch the iPhone connects straight to the prod backend and opens the 2017 **Login** screen — tap **Register** to create an account, **Login** to sign in. Direct LAN/IP access via `http://15.204.100.118:18090` still works as a manual server override.
 - Useful VPS management commands (SSH as `team`):
   - `systemctl --user status discord2017`
   - `systemctl --user restart discord2017`
@@ -148,4 +148,8 @@ Running as non-root user systemd service `team` (`discord2017.service`, `Linger=
   ```powershell
   python deploy/update_vps.py --host 15.204.100.118 --user team
   ```
-- **HTTPS note:** traffic to `http://15.204.100.118:18090` is unencrypted over the internet. To get real `https://` + `wss://` without root or touching existing tunnels, run a dedicated named Cloudflare Tunnel (or Caddy on a host with ports 80/443) pointing at the unified loopback listener `http://127.0.0.1:18089` and start the backend with `-gateway-url auto` (already default). Over HTTPS, `/api/v6/gateway` automatically advertises `wss://<host>/gw` and voice endpoints use that TLS host.
+- **HTTPS via dedicated Cloudflare named tunnel (active):**
+  - Hostname: `https://chat.fluxless.net` (Gateway WS `wss://chat.fluxless.net/gw`, Voice WSS `wss://chat.fluxless.net/?v=4`).
+  - Separate named tunnel `ds2017-chat` (`86ebf471-124f-4c3d-8d72-3ca7762b88cc`), user systemd unit `discord2017-tunnel.service`, config `~/discord2017/tunnel.yml` -> `http://127.0.0.1:18089`. Completely independent of `flux-api-tunnel` and `fluxless-tunnel`.
+  - `GET /api/v6/gateway` is `auto`-aware: HTTPS clients get `wss://chat.fluxless.net/gw`, direct HTTP IP clients get `ws://15.204.100.118:18091`.
+  - **Note for custom API scripts:** `fluxless.net` has Cloudflare Bot Fight Mode enabled — `Python-urllib` gets HTTP 403 (`error code: 1010`). Browsers, WKWebView, Tauri WebViews, curl, and Rust `ureq` all pass normally; for custom Python scripts set a normal browser `User-Agent`.

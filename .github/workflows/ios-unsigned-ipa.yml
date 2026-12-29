@@ -30,7 +30,7 @@ jobs:
         run: npm ci
 
       - name: Build self-contained 2017 UI bundle (ui-dist)
-        run: node scripts/build-ui.mjs --out ui-dist --default-server "http://15.204.100.118:18090"
+        run: node scripts/build-ui.mjs --out ui-dist --default-server "https://chat.fluxless.net"
 
       - name: Initialize Tauri iOS project
         run: npx tauri ios init --ci --skip-targets-install

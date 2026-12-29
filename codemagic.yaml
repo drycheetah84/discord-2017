@@ -29,7 +29,7 @@ workflows:
       - name: Build self-contained 2017 UI bundle (ui-dist)
         script: |
           export PATH="$HOME/.cargo/bin:$PATH"
-          node scripts/build-ui.mjs --out ui-dist --default-server "http://15.204.100.118:18090"
+          node scripts/build-ui.mjs --out ui-dist --default-server "https://chat.fluxless.net"
 
       - name: Initialize Tauri iOS project
         script: |
