@@ -1,0 +1,12 @@
+name: probe2
+on: workflow_dispatch
+jobs:
+  p:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-13, macos-14-large]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - run: echo ok on ${{ matrix.os }}
