@@ -1,0 +1,93 @@
+workflows:
+  ios-unsigned-ipa:
+    name: iOS Unsigned IPA (Sideload)
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+    environment:
+      xcode: latest
+      node: lts
+      vars:
+        CARGO_HOME: $HOME/.cargo
+        RUSTUP_HOME: $HOME/.rustup
+    scripts:
+      - name: Ensure Rust stable + iOS target on PATH
+        script: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          if ! command -v cargo >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --target aarch64-apple-ios
+          fi
+          rustup toolchain install stable --profile minimal --target aarch64-apple-ios
+          rustup target add aarch64-apple-ios --toolchain stable
+          cargo --version
+          rustc --version
+
+      - name: Install npm dependencies
+        script: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          npm ci
+
+      - name: Build self-contained 2017 UI bundle (ui-dist)
+        script: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          node scripts/build-ui.mjs --out ui-dist
+
+      - name: Initialize Tauri iOS project
+        script: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          npx tauri ios init --ci --skip-targets-install
+
+      - name: Generate iOS app icons
+        script: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          npx tauri icon scripts/icon.png --ios-color "#5865F2"
+
+      - name: Allow plain HTTP / LAN connections (ATS) in Info.plist
+        script: |
+          set -e
+          INFO_PLIST=$(find src-tauri/gen/apple -name "Info.plist" -not -path "*/build/*" | grep -v "Resources" | head -n 1)
+          echo "Patching ATS in: $INFO_PLIST"
+          /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" "$INFO_PLIST" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsArbitraryLoads bool true" "$INFO_PLIST" 2>/dev/null || \
+            /usr/libexec/PlistBuddy -c "Set :NSAppTransportSecurity:NSAllowsArbitraryLoads true" "$INFO_PLIST"
+          /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsLocalNetworking bool true" "$INFO_PLIST" 2>/dev/null || true
+
+      - name: Build unsigned iOS .app and package IPA
+        script: |
+          set -eo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          PROJECT=$(ls -d src-tauri/gen/apple/*.xcodeproj | head -n 1)
+          echo "Xcode project: $PROJECT"
+          SCHEME=$(xcodebuild -list -project "$PROJECT" -json | node -e '
+            let d = "";
+            process.stdin.on("data", c => d += c).on("end", () => {
+              const j = JSON.parse(d);
+              const s = (j.project.schemes || []).find(x => /ios/i.test(x)) || (j.project.schemes || [])[0];
+              console.log(s);
+            });
+          ')
+          echo "Scheme: $SCHEME"
+          xcodebuild \
+            -project "$PROJECT" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath "$PWD/ios-dd" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            build
+          mkdir -p build/ios/Payload
+          APP_DIR=$(ls -d "$PWD"/ios-dd/Build/Products/Release-iphoneos/*.app | head -n 1)
+          echo "App bundle: $APP_DIR"
+          cp -R "$APP_DIR" build/ios/Payload/
+          (cd build/ios && /usr/bin/zip -qr Discord2017-unsigned.ipa Payload)
+          ls -lh build/ios/Discord2017-unsigned.ipa
+          rm -rf build/ios/Payload
+
+    artifacts:
+      - build/ios/Discord2017-unsigned.ipa
+
+    publishing:
+      email:
+        recipients: []

@@ -38,16 +38,24 @@ function findSource() {
   for (const c of candidates) {
     if (exists(path.join(c, "assets"))) return c;
   }
-  // Auto-fetch sparse slice from public GitHub repo (not committed into our repo).
-  const cacheRepo = path.join(rootDir, ".cache", "dcx-repo");
-  const target = path.join(cacheRepo, "20170330");
-  if (exists(path.join(target, "assets"))) return target;
-  console.log("[ui] DiscordCX snapshot not on disk; sparse-cloning Troplo/DiscordCX (20170330)...");
-  fs.mkdirSync(path.dirname(cacheRepo), { recursive: true });
-  execFileSync("git", ["-c", "core.longpaths=true", "clone", "--no-checkout", "--depth", "1", "--filter=blob:none", "--sparse", "https://github.com/Troplo/DiscordCX.git", cacheRepo], { stdio: "inherit" });
-  execFileSync("git", ["-C", cacheRepo, "sparse-checkout", "set", "20170330"], { stdio: "inherit" });
-  execFileSync("git", ["-C", cacheRepo, "checkout"], { stdio: "inherit" });
-  return target;
+  // Download GitHub source tarball via codeload and extract ONLY `20170330/`
+  // (avoids git partial-clone bugs and avoids other folders' invalid Windows '?' filenames).
+  const cacheDir = path.join(rootDir, ".cache");
+  const tgz = path.join(cacheDir, "dcx-master.tar.gz");
+  const extractRoot = path.join(cacheDir, "dcx-tar");
+  if (exists(path.join(extractRoot, "DiscordCX-master", "20170330", "assets"))) {
+    return path.join(extractRoot, "DiscordCX-master", "20170330");
+  }
+  console.log("[ui] Fetching Troplo/DiscordCX tarball (20170330 subset)...");
+  fs.mkdirSync(cacheDir, { recursive: true });
+  const curlBin = process.platform === "win32" ? "curl.exe" : "curl";
+  execFileSync(curlBin, ["-sS", "-L", "--retry", "3", "--fail", "-m", "600", "https://codeload.github.com/Troplo/DiscordCX/tar.gz/refs/heads/master", "-o", tgz], { stdio: "inherit" });
+  fs.mkdirSync(extractRoot, { recursive: true });
+  execFileSync("tar", ["-xzf", tgz, "-C", extractRoot, "DiscordCX-master/20170330"], { stdio: "inherit" });
+  if (!exists(path.join(extractRoot, "DiscordCX-master", "20170330", "assets"))) {
+    throw new Error("Failed to extract 20170330 from DiscordCX tarball");
+  }
+  return path.join(extractRoot, "DiscordCX-master", "20170330");
 }
 
 src = findSource();
