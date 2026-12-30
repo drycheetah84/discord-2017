@@ -854,7 +854,7 @@ func compareIDs(a, b string) int {
 	return 0
 }
 
-func (s *Store) CreateMessage(channelID, authorID, content string, tts bool) (*Message, error) {
+func (s *Store) CreateMessage(channelID, authorID, content string, tts bool, nonce string) (*Message, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	c, ok := s.channels[channelID]
@@ -868,10 +868,13 @@ func (s *Store) CreateMessage(channelID, authorID, content string, tts bool) (*M
 	if author == nil {
 		return nil, ErrForbidden
 	}
+	if nonce == "" {
+		nonce = s.snow.Next()
+	}
 	msg := &Message{
 		ID: s.snow.Next(), ChannelID: channelID, Author: author, Content: content,
 		Timestamp: iso(time.Now()), TTS: tts, Mentions: []*User{}, MentionRoles: []string{},
-		Attachments: []any{}, Embeds: []any{}, Type: MessageDefault,
+		Attachments: []any{}, Embeds: []any{}, Nonce: nonce, Type: MessageDefault,
 	}
 	s.messages[channelID] = append(s.messages[channelID], msg)
 	c.LastMessageID = msg.ID

@@ -153,3 +153,23 @@ Running as non-root user systemd service `team` (`discord2017.service`, `Linger=
   - Separate named tunnel `ds2017-chat` (`86ebf471-124f-4c3d-8d72-3ca7762b88cc`), user systemd unit `discord2017-tunnel.service`, config `~/discord2017/tunnel.yml` -> `http://127.0.0.1:18089`. Completely independent of `flux-api-tunnel` and `fluxless-tunnel`.
   - `GET /api/v6/gateway` is `auto`-aware: HTTPS clients get `wss://chat.fluxless.net/gw`, direct HTTP IP clients get `ws://15.204.100.118:18091`.
   - **Note for custom API scripts:** `fluxless.net` has Cloudflare Bot Fight Mode enabled — `Python-urllib` gets HTTP 403 (`error code: 1010`). Browsers, WKWebView, Tauri WebViews, curl, and Rust `ureq` all pass normally; for custom Python scripts set a normal browser `User-Agent`.
+
+## Web version (`https://discord.fluxless.net`)
+
+The full March 2017 web UI is hosted live over HTTPS at **https://discord.fluxless.net** — no download or sideload needed.
+
+- Open `https://discord.fluxless.net` in any desktop or mobile browser -> lands on the 2017 **Login** page (or **Register**). Deep links like `/login`, `/register`, `/channels/<guild>/<channel>` work on direct load and refresh (SPA fallback).
+- Shares the **same backend and accounts** as the iOS IPA and desktop Tauri clients: an account created on the web can log in on iOS and vice versa, and chats/DMs sync live between them.
+- Frontend talks to `https://chat.fluxless.net` (REST over HTTPS, Gateway over `wss://chat.fluxless.net/gw`, Voice over WSS) so no mixed-content or iOS ATS issues occur.
+
+### VPS components for the web host
+| Unit (`systemctl --user ...` for user `team`) | Purpose |
+| --- | --- |
+| `discord2017-web.service` | Go static SPA server (`services/cmd/webserver`) serving `~/discord2017/ui-dist` on `127.0.0.1:18099` |
+| `discord2017-web-tunnel.service` | Separate named Cloudflare Tunnel `ds2017-web` (`5fe9568a-d964-48cc-9270-eb57a319b032`), config `~/discord2017/tunnel-web.yml`, CNAME `discord.fluxless.net` -> tunnel -> `http://127.0.0.1:18099` |
+
+Update the live web bundle from Windows after frontend changes:
+```powershell
+python deploy/update_web.py --host 15.204.100.118 --user team --api-origin https://chat.fluxless.net
+```
+

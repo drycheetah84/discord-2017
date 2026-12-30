@@ -82,12 +82,16 @@ func New(st *store.Store, gatewayURL string) *Server {
 	m.HandleFunc("GET /api/v2/scheduled-maintenances/upcoming.json", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"scheduled_maintenances": []any{}})
 	})
-	m.HandleFunc("GET /api/v6/v2/scheduled-maintenances/active.json", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"scheduled_maintenances": []any{}})
-	})
-	m.HandleFunc("GET /api/v6/v2/incidents/unresolved.json", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"incidents": []any{}})
-	})
+	for _, p := range []string{"/api/v2/scheduled-maintenances/active.json", "/api/v6/v2/scheduled-maintenances/active.json"} {
+		m.HandleFunc("GET "+p, func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, http.StatusOK, map[string]any{"scheduled_maintenances": []any{}})
+		})
+	}
+	for _, p := range []string{"/api/v2/incidents/unresolved.json", "/api/v6/v2/incidents/unresolved.json"} {
+		m.HandleFunc("GET "+p, func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, http.StatusOK, map[string]any{"incidents": []any{}})
+		})
+	}
 	s.mux = m
 	return s
 }
@@ -483,7 +487,7 @@ func (s *Server) postMessage(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, 50035, "Invalid Form Body")
 		return
 	}
-	msg, err := s.Store.CreateMessage(cid, u.ID, body.Content, body.TTS)
+	msg, err := s.Store.CreateMessage(cid, u.ID, body.Content, body.TTS, body.Nonce)
 	if err != nil {
 		storeErr(w, err)
 		return

@@ -203,6 +203,9 @@ func TestGatewayJSONIdentifyHeartbeatAndDispatch(t *testing.T) {
 	if got.ID != msg.ID || got.Content != "hello from the integration test" || got.Author == nil || got.Author.ID != e.userID {
 		t.Fatalf("unexpected message event: %+v", got)
 	}
+	if got.Nonce != "nonce-1" || msg.Nonce != "nonce-1" {
+		t.Fatalf("nonce must round-trip for optimistic message dedup: rest=%q gw=%q", msg.Nonce, got.Nonce)
+	}
 	if ev.S != 3 {
 		t.Fatalf("expected seq 3, got %d", ev.S)
 	}
